@@ -1,8 +1,10 @@
-// Minimal edge-anchored telemetry HUD, 5-light launch overlay, minimap, finish ribbon, and garage showcase
+// Minimal edge-anchored 2D HUD overlay, 3D-projected rival tags, named corners, and Showroom UI
 
+import * as THREE from '../vendor/three.module.min.js';
 import { CAR_CLASSES } from './cars.js';
-import { TRACK_CIRCUITS } from './tracks.js';
-import { drawExtrudedCar } from './renderer.js';
+import { TRACK_CIRCUITS, getActiveCornerName } from './tracks.js';
+
+const projVec = new THREE.Vector3();
 
 export function formatRaceClock(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00.00';
@@ -12,16 +14,39 @@ export function formatRaceClock(sec) {
   return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
 }
 
-export function drawTelemetryHud(ctx, state) {
+export function drawRaceHud(ctx, state, camera) {
+  ctx.clearRect(0, 0, 1280, 720);
   const { player, standings, track, raceTime, launch } = state;
   if (!player) return;
 
+  // 1. Subtle 3D-projected floating rival telemetry tags (only for close rivals in view)
+  if (!launch.active && !player.finished) {
+    drawProjectedRivalTags(ctx, state, camera);
+  }
+
+  // 2. Radial corner speed lines above 74% top speed (stays strictly at outer frame edges)
+  if (player.speed > player.spec.topSpeed * 0.74) {
+    const intensity = Math.min(1, (player.speed - player.spec.topSpeed * 0.74) / (player.spec.topSpeed * 0.28));
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.20 * intensity})`;
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2 + raceTime * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(640 + Math.cos(a) * 535, 360 + Math.sin(a) * 315);
+      ctx.lineTo(640 + Math.cos(a) * 760, 360 + Math.sin(a) * 440);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   const rankIdx = standings.findIndex((c) => c.id === player.id);
   const pos = rankIdx >= 0 ? rankIdx + 1 : 1;
-  const kmh = Math.round(player.speed * 0.52);
+  const kmh = Math.round(player.speed * 3.45);
+  const cornerName = getActiveCornerName(track, player.s);
 
-  // Top-Left: Lap counter + compact timer + circuit name (outer edge only)
-  drawPill(ctx, 20, 18, 224, 58);
+  // Top-Left: Lap, timer, circuit & active corner callout
+  drawPill(ctx, 20, 18, 252, cornerName ? 76 : 58);
   ctx.fillStyle = '#9FB3C8';
   ctx.font = '700 11px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
@@ -32,41 +57,90 @@ export function drawTelemetryHud(ctx, state) {
   ctx.fillStyle = '#E2EBF5';
   ctx.font = '700 15px Consolas, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(formatRaceClock(raceTime), 230, 61);
-
-  // Top-Right: Position badge
-  drawPill(ctx, 1114, 18, 146, 58);
-  ctx.fillStyle = '#9FB3C8';
-  ctx.font = '700 11px "Segoe UI", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('POSITION', 1130, 35);
-  ctx.fillStyle = pos === 1 ? '#FFD633' : (pos <= 3 ? '#F4F7FA' : '#CBD5E1');
-  ctx.font = '900 26px "Segoe UI", sans-serif';
-  ctx.fillText(`P${pos}`, 1130, 64);
-  ctx.fillStyle = '#9FB3C8';
-  ctx.font = '700 16px "Segoe UI", sans-serif';
-  ctx.fillText(`/${standings.length}`, 1172, 63);
-
-  // Bottom-Left: Crisp track minimap showing iconic circuit shape
-  drawTrackMinimap(ctx, track, state.cars, 20, 560, 164, 140);
-
-  // Bottom-Right: Compact radial RPM arc + bold KM/H + gear + slim draft bar
-  drawSpeedAndGearCluster(ctx, player, kmh, 1068, 578);
-
-  // Transient 5-light F1 launch gantry HUD + rev sweet-spot bar
-  if (launch.active) {
-    drawLaunchGantryLights(ctx, launch, player);
+  ctx.fillText(formatRaceClock(raceTime), 258, 61);
+  if (cornerName) {
+    ctx.fillStyle = '#FFD633';
+    ctx.font = '800 11px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(cornerName, 34, 83);
   }
 
-  // Non-blocking top podium ribbon on finish (keeps checkered line & cars 100% visible!)
+  // Top-Right: Position badge + compact top-4 live gap tower
+  drawPill(ctx, 1084, 18, 176, 128);
+  ctx.fillStyle = '#9FB3C8';
+  ctx.font = '700 10px "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('POSITION', 1098, 34);
+  ctx.fillStyle = pos === 1 ? '#FFD633' : '#FFFFFF';
+  ctx.font = '900 24px "Segoe UI", sans-serif';
+  ctx.fillText(`P${pos}`, 1098, 58);
+  ctx.fillStyle = '#9FB3C8';
+  ctx.font = '700 14px "Segoe UI", sans-serif';
+  ctx.fillText(`/${standings.length}`, 1134, 57);
+
+  // Compact 4-row live gap strip inside the top-right pill
+  const leader = standings[0];
+  for (let i = 0; i < Math.min(4, standings.length); i++) {
+    const c = standings[i];
+    const ry = 78 + i * 17;
+    ctx.fillStyle = c.isPlayer ? '#FFD633' : '#CBD5E1';
+    ctx.font = c.isPlayer ? '800 11px Consolas, monospace' : '600 11px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${i + 1} ${c.tag}`, 1098, ry);
+    ctx.textAlign = 'right';
+    const gapSec = Math.max(0, (leader.totalProgress - c.totalProgress) / 62);
+    ctx.fillText(i === 0 ? 'LEAD' : `+${gapSec.toFixed(2)}s`, 1246, ry);
+  }
+
+  // Bottom-Left: Crisp track minimap showing iconic 3D circuit shape
+  drawTrackMinimap(ctx, track, state.cars, 20, 560, 168, 140);
+
+  // Bottom-Right: Radial RPM arc, bold KM/H, Gear, and Apex/Draft boost gauge
+  drawSpeedCluster(ctx, player, kmh, 1064, 576);
+
+  // Transient 5-light F1 launch rev-zone HUD
+  if (launch.active) {
+    drawLaunchOverlay(ctx, launch, player);
+  }
+
+  // Non-blocking top podium ribbon on finish
   if (player.finished) {
     drawFinishRibbon(ctx, standings, player, track.circuit.name);
   }
 }
 
+function drawProjectedRivalTags(ctx, state, camera) {
+  const { player, cars } = state;
+  const drawn = [];
+  for (const c of cars) {
+    if (c.isPlayer) continue;
+    const dist = Math.hypot(c.x - player.x, c.z - player.z);
+    if (dist > 26 || dist < 3) continue;
+    projVec.set(c.x, c.y + 2.35, c.z);
+    projVec.project(camera);
+    if (projVec.z > 1) continue;
+    const sx = (projVec.x * 0.5 + 0.5) * 1280;
+    const sy = (-projVec.y * 0.5 + 0.5) * 720;
+    if (sx < 80 || sx > 1200 || sy < 70 || sy > 580) continue;
+    if (drawn.some((d) => Math.abs(d.sx - sx) < 92 && Math.abs(d.sy - sy) < 28)) continue;
+    drawn.push({ sx, sy });
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 20, 32, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(sx - 44, sy - 13, 88, 22, 6);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 10px Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${c.tag} · ${c.aiState}`, sx, sy + 1);
+    ctx.restore();
+  }
+}
+
 function drawPill(ctx, x, y, w, h) {
   ctx.save();
-  ctx.fillStyle = 'rgba(14, 22, 34, 0.80)';
+  ctx.fillStyle = 'rgba(12, 20, 32, 0.78)';
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, 10);
   ctx.fill();
@@ -81,49 +155,45 @@ export function drawTrackMinimap(ctx, track, cars, x, y, w, h) {
   const b = track.bounds;
   const pad = 16;
   const tw = b.maxX - b.minX;
-  const th = b.maxY - b.minY;
-  const scale = Math.min((w - pad * 2) / tw, (h - pad * 2) / th);
+  const tz = b.maxZ - b.minZ;
+  const scale = Math.min((w - pad * 2) / tw, (h - pad * 2) / tz);
   const ox = x + (w - tw * scale) * 0.5 - b.minX * scale;
-  const oy = y + (h - th * scale) * 0.5 - b.minY * scale;
+  const oy = y + (h - tz * scale) * 0.5 - b.minZ * scale;
 
   ctx.save();
   ctx.beginPath();
-  track.samples.forEach((pt, idx) => {
+  track.samples.forEach((pt, i) => {
     const px = ox + pt.x * scale;
-    const py = oy + pt.y * scale;
-    if (idx === 0) ctx.moveTo(px, py);
+    const py = oy + pt.z * scale;
+    if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   });
   ctx.closePath();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-  ctx.lineWidth = 5;
+  ctx.lineWidth = 4.5;
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  // Start/finish tick
   const s0 = track.samples[0];
   ctx.fillStyle = '#FFD633';
-  ctx.fillRect(ox + s0.x * scale - 4, oy + s0.y * scale - 4, 8, 8);
+  ctx.fillRect(ox + s0.x * scale - 4, oy + s0.z * scale - 4, 8, 8);
 
-  // Car dots
   for (const c of cars) {
     ctx.fillStyle = c.isPlayer ? '#FF3B30' : '#7DD3FC';
     ctx.beginPath();
-    ctx.arc(ox + c.x * scale, oy + c.y * scale, c.isPlayer ? 5.2 : 3.4, 0, Math.PI * 2);
+    ctx.arc(ox + c.x * scale, oy + c.z * scale, c.isPlayer ? 5 : 3.2, 0, Math.PI * 2);
     ctx.fill();
     if (c.isPlayer) {
       ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.stroke();
     }
   }
   ctx.restore();
 }
 
-function drawSpeedAndGearCluster(ctx, player, kmh, x, y) {
-  drawPill(ctx, x, y, 192, 122);
-
-  // Radial RPM arc
+function drawSpeedCluster(ctx, player, kmh, x, y) {
+  drawPill(ctx, x, y, 196, 124);
   const cx = x + 64;
   const cy = y + 66;
   const r = 42;
@@ -135,8 +205,7 @@ function drawSpeedAndGearCluster(ctx, player, kmh, x, y) {
   ctx.arc(cx, cy, r, Math.PI * 0.78, Math.PI * 2.22);
   ctx.stroke();
 
-  const span = Math.PI * 1.44;
-  const endAng = Math.PI * 0.78 + span * Math.min(1, player.rpm);
+  const endAng = Math.PI * 0.78 + Math.PI * 1.44 * Math.min(1, player.rpm);
   ctx.strokeStyle = player.rpm > 0.86 ? '#FF4D4F' : (player.apexBoostTimer > 0 ? '#22C55E' : '#38BDF8');
   ctx.beginPath();
   ctx.arc(cx, cy, r, Math.PI * 0.78, endAng);
@@ -150,25 +219,26 @@ function drawSpeedAndGearCluster(ctx, player, kmh, x, y) {
   ctx.font = '700 10px "Segoe UI", sans-serif';
   ctx.fillText('KM/H', cx, cy + 19);
 
-  // Gear indicator
   ctx.fillStyle = '#FFD633';
   ctx.font = '900 32px "Segoe UI", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(`G${player.gear}`, x + 148, y + 54);
+  ctx.fillText(`G${player.gear}`, x + 150, y + 54);
 
-  // Draft / Boost slim bar
-  ctx.fillStyle = '#9FB3C8';
-  ctx.font = '700 10px "Segoe UI", sans-serif';
+  ctx.fillStyle = player.apexBoostTimer > 0 ? '#22C55E' : (player.braking ? '#FFD633' : '#9FB3C8');
+  ctx.font = '800 10px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(player.boosting ? 'BOOST' : 'DRAFT', x + 118, y + 82);
+  ctx.fillText(
+    player.boosting ? 'KERS OVERDRIVE' : (player.apexBoostTimer > 0 ? 'APEX SURGE' : (player.braking ? 'BRAKE KERS +' : 'APEX KERS')),
+    x + 112,
+    y + 82,
+  );
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
-  ctx.fillRect(x + 118, y + 89, 60, 8);
-  ctx.fillStyle = player.boosting ? '#38BDF8' : (player.draftCharge >= 0.35 ? '#22C55E' : '#64748B');
-  ctx.fillRect(x + 118, y + 89, 60 * player.draftCharge, 8);
+  ctx.fillRect(x + 112, y + 89, 72, 9);
+  ctx.fillStyle = player.boosting ? '#38BDF8' : (player.braking ? '#FFD633' : (player.draftCharge >= 0.35 ? '#22C55E' : '#64748B'));
+  ctx.fillRect(x + 112, y + 89, 72 * player.draftCharge, 9);
   ctx.restore();
 }
 
-export function drawLaunchGantryLights(ctx, launch, player) {
+function drawLaunchOverlay(ctx, launch, player) {
   const bx = 450;
   const by = 22;
   const bw = 380;
@@ -187,112 +257,79 @@ export function drawLaunchGantryLights(ctx, launch, player) {
     ctx.beginPath();
     ctx.arc(lx, ly, 11.5, 0, Math.PI * 2);
     ctx.fill();
-    if (lit || launch.go) {
-      ctx.fillStyle = launch.go ? 'rgba(34,197,94,0.32)' : 'rgba(255,42,42,0.38)';
-      ctx.beginPath();
-      ctx.arc(lx, ly, 22, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
-
-  // Launch rev sweet-spot gauge
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.fillRect(bx + 36, by + 56, bw - 72, 7);
-  ctx.fillStyle = 'rgba(34, 197, 94, 0.62)';
+  ctx.fillStyle = 'rgba(34, 197, 94, 0.65)';
   ctx.fillRect(bx + 36 + (bw - 72) * 0.62, by + 55, (bw - 72) * 0.22, 9);
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(bx + 36 + (bw - 72) * Math.min(1, player.rpm) - 3, by + 53, 6, 13);
 }
 
-export function drawFinishRibbon(ctx, standings, player, circuitName) {
+function drawFinishRibbon(ctx, standings, player, circuitName) {
   const rankIdx = standings.findIndex((c) => c.id === player.id);
-  const ord = ['1ST', '2ND', '3RD', '4TH', '5TH', '6TH'][rankIdx] ?? `${rankIdx + 1}TH`;
-  const rx = 276;
+  const ord = ['1ST', '2ND', '3RD', '4TH', '5TH', '6TH', '7TH', '8TH'][rankIdx] ?? `${rankIdx + 1}TH`;
+  const pts = [10, 8, 6, 5, 4, 3, 2, 1][rankIdx] ?? 1;
+  const rx = 290;
   const ry = 18;
-  const rw = 728;
+  const rw = 770;
   const rh = 64;
-
   drawPill(ctx, rx, ry, rw, rh);
-  // Checkered left accent strip
+
   for (let r = 0; r < 4; r++) {
     for (let c = 0; c < 2; c++) {
       ctx.fillStyle = (r + c) % 2 === 0 ? '#FFFFFF' : '#161C24';
       ctx.fillRect(rx + 12 + c * 10, ry + 12 + r * 10, 10, 10);
     }
   }
-
   ctx.fillStyle = '#FFD633';
   ctx.font = '900 24px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`SOLARIS CUP · ${ord} (+10 PTS)`, rx + 46, ry + 34);
+  ctx.fillText(`SOLARIS CUP · ${ord} (+${pts} PTS)`, rx + 46, ry + 34);
 
+  const leader = standings[0];
   const p2 = standings[1];
   const p3 = standings[2];
-  const g2 = p2 ? `+${(Math.max(0.06, Math.abs(player.totalProgress - p2.totalProgress) / 420)).toFixed(2)}s` : '';
-  const g3 = p3 ? `+${(Math.max(0.14, Math.abs(player.totalProgress - p3.totalProgress) / 420)).toFixed(2)}s` : '';
-
+  const g2 = (leader && p2) ? `+${Math.max(0.06, Math.abs(leader.totalProgress - p2.totalProgress) / 62).toFixed(2)}s` : '';
+  const g3 = (leader && p3) ? `+${Math.max(0.14, Math.abs(leader.totalProgress - p3.totalProgress) / 62).toFixed(2)}s` : '';
   ctx.fillStyle = '#DCE6F2';
   ctx.font = '600 13px Consolas, monospace';
-  ctx.fillText(`${circuitName}  |  ${formatRaceClock(player.finishTime)}  |  P2 M.Conti ${g2}  |  P3 K.Sato ${g3}  |  [R] NEXT`, rx + 46, ry + 54);
+  ctx.fillText(`${circuitName}  |  ${formatRaceClock(player.finishTime)}  |  P2 ${p2?.name ?? ''} ${g2}  |  P3 ${p3?.name ?? ''} ${g3}  |  [R] RESTART`, rx + 46, ry + 54);
 }
 
-export function drawGarageOverlay(ctx, state) {
-  const { selectedTrackIdx, selectedCarIdx, track } = state;
-  // Soft translucent scrim keeping live sunlit circuit visibly animated behind
-  ctx.save();
-  ctx.fillStyle = 'rgba(12, 20, 32, 0.52)';
-  ctx.fillRect(0, 0, 1280, 720);
+export function drawShowroomHud(ctx, state) {
+  ctx.clearRect(0, 0, 1280, 720);
+  const { selectedCarIdx, selectedTrackIdx } = state;
 
-  // Header
+  // Top Header — leaves center 3D showroom completely clear so all 4 sculpted clearcoat cars shine!
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '900 44px "Segoe UI", sans-serif';
+  ctx.font = '900 40px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('SOLARIS GRAND PRIX', 52, 76);
+  ctx.fillText('SOLARIS GRAND PRIX', 44, 62);
   ctx.fillStyle = '#FFD633';
-  ctx.font = '700 15px "Segoe UI", sans-serif';
-  ctx.fillText('4-ROUND SOLARIS CUP  ·  4 EXTRUDED CAR CLASSES  ·  4 DISTINCT CIRCUITS  ·  6 NAMED RIVALS', 54, 104);
+  ctx.font = '700 14px "Segoe UI", sans-serif';
+  ctx.fillText('3D PBR CIRCUIT RACER  ·  4-ROUND SOLARIS CUP  ·  EARLY-BRAKE APEX KERS  ·  8-CAR PACK', 46, 86);
 
-  // 4 Car Cards with live 2.5D extruded car models
-  const cardW = 278;
-  const cardH = 228;
-  const startX = 52;
-  const cardY = 136;
-
+  // Bottom-docked 4 Car Spec Cards aligned directly below the 4 3D cars on the studio plinth
+  const cardW = 286;
+  const cardY = 434;
   CAR_CLASSES.forEach((car, idx) => {
-    const cx = startX + idx * (cardW + 22);
+    const cx = 44 + idx * (cardW + 16);
     const active = idx === selectedCarIdx;
-    ctx.fillStyle = active ? 'rgba(22, 36, 54, 0.92)' : 'rgba(14, 22, 34, 0.80)';
+    ctx.fillStyle = active ? 'rgba(18, 32, 48, 0.90)' : 'rgba(12, 20, 32, 0.78)';
     ctx.beginPath();
-    ctx.roundRect(cx, cardY, cardW, cardH, 14);
+    ctx.roundRect(cx, cardY, cardW, 124, 12);
     ctx.fill();
     ctx.strokeStyle = active ? '#FFD633' : 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = active ? 3 : 1.5;
+    ctx.lineWidth = active ? 2.5 : 1.2;
     ctx.stroke();
 
-    // Mini asphalt pad + oversized 2.5D car preview
-    ctx.fillStyle = '#36404D';
-    ctx.beginPath();
-    ctx.roundRect(cx + 16, cardY + 16, cardW - 32, 86, 8);
-    ctx.fill();
-    drawExtrudedCar(ctx, {
-      spec: car,
-      primary: car.primary,
-      secondary: car.secondary,
-      accent: car.accent,
-      steerAngle: 0.16,
-      braking: false,
-      drafting: false,
-      boosting: false,
-      speed: 0,
-    }, false, { x: cx + cardW * 0.5, y: cardY + 62, angle: -0.22, scale: 1.55 });
-
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 19px "Segoe UI", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(car.name, cx + 18, cardY + 126);
+    ctx.font = '800 17px "Segoe UI", sans-serif';
+    ctx.fillText(`#${car.number}  ${car.name}`, cx + 14, cardY + 26);
     ctx.fillStyle = '#9FB3C8';
-    ctx.font = '600 12px "Segoe UI", sans-serif';
-    ctx.fillText(car.category, cx + 18, cardY + 144);
+    ctx.font = '600 11px "Segoe UI", sans-serif';
+    ctx.fillText(car.category, cx + 14, cardY + 43);
 
     const bars = [
       ['SPD', car.stats.speed, '#38BDF8'],
@@ -301,91 +338,78 @@ export function drawGarageOverlay(ctx, state) {
       ['DRF', car.stats.drift, '#EAB308'],
     ];
     bars.forEach(([label, val, col], bi) => {
-      const by = cardY + 162 + bi * 15;
+      const by = cardY + 56 + bi * 15;
       ctx.fillStyle = '#9FB3C8';
       ctx.font = '700 10px Consolas, monospace';
-      ctx.fillText(label, cx + 18, by + 7);
+      ctx.fillText(label, cx + 14, by + 7);
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.fillRect(cx + 52, by, cardW - 72, 7);
+      ctx.fillRect(cx + 46, by, cardW - 60, 7);
       ctx.fillStyle = col;
-      ctx.fillRect(cx + 52, by, ((cardW - 72) * val) / 100, 7);
+      ctx.fillRect(cx + 46, by, ((cardW - 60) * val) / 100, 7);
     });
   });
 
-  // 4 Circuit Cards aligned symmetrically under the 4 Car Cards
-  const tW = 278;
-  const tH = 196;
-  const tY = 394;
+  // 4 Circuit Selector Strip with unmistakable track silhouettes
+  const tY = 574;
   TRACK_CIRCUITS.forEach((circ, idx) => {
-    const tx = 52 + idx * (tW + 22);
+    const tx = 44 + idx * (cardW + 16);
     const active = idx === selectedTrackIdx;
-    ctx.fillStyle = active ? 'rgba(22, 36, 54, 0.92)' : 'rgba(14, 22, 34, 0.80)';
+    ctx.fillStyle = active ? 'rgba(18, 32, 48, 0.90)' : 'rgba(12, 20, 32, 0.78)';
     ctx.beginPath();
-    ctx.roundRect(tx, tY, tW, tH, 14);
+    ctx.roundRect(tx, tY, cardW, 74, 10);
     ctx.fill();
     ctx.strokeStyle = active ? '#FFD633' : 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = active ? 3 : 1.5;
+    ctx.lineWidth = active ? 2.5 : 1.2;
     ctx.stroke();
 
-    // Biome swatch + unmistakable circuit silhouette
-    ctx.fillStyle = circ.palette.grassA;
-    ctx.beginPath();
-    ctx.roundRect(tx + 14, tY + 14, tW - 28, 96, 10);
-    ctx.fill();
-    drawMiniCircuitOutline(ctx, circ.controlPoints, tx + 24, tY + 20, tW - 48, 84);
-
+    drawMiniCircuitShape(ctx, circ.controlPoints, tx + 10, tY + 10, 66, 54);
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 18px "Segoe UI", sans-serif';
-    ctx.fillText(`R${idx + 1} · ${circ.name}`, tx + 16, tY + 136);
-    ctx.fillStyle = '#CBD5E1';
-    ctx.font = '600 12px "Segoe UI", sans-serif';
-    ctx.fillText(circ.subtitle, tx + 16, tY + 156);
+    ctx.font = '800 15px "Segoe UI", sans-serif';
+    ctx.fillText(`R${idx + 1} · ${circ.name}`, tx + 86, tY + 31);
     ctx.fillStyle = '#9FB3C8';
-    ctx.font = '700 11px Consolas, monospace';
-    ctx.fillText(`${circ.laps} LAPS · ${circ.theme.toUpperCase()}`, tx + 16, tY + 178);
+    ctx.font = '600 11px "Segoe UI", sans-serif';
+    ctx.fillText(circ.subtitle, tx + 86, tY + 51);
   });
 
-  // Start Race button + controls hint
-  ctx.fillStyle = '#E0322B';
+  // Start Race button + controls
+  ctx.fillStyle = '#D62828';
   ctx.beginPath();
-  ctx.roundRect(52, 618, 312, 56, 12);
+  ctx.roundRect(44, 660, 290, 44, 10);
   ctx.fill();
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '900 18px "Segoe UI", sans-serif';
+  ctx.font = '900 16px "Segoe UI", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('START GRAND PRIX  [ENTER]', 208, 652);
+  ctx.fillText('START SOLARIS CUP  [ENTER]', 189, 688);
 
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#E2EBF5';
-  ctx.font = '600 14px "Segoe UI", sans-serif';
-  ctx.fillText('WASD / Arrows: Drive   ·   Space: Drift   ·   Shift / Click: Boost   ·   R: Restart   ·   Esc: Garage', 386, 651);
-
-  ctx.restore();
+  ctx.fillStyle = '#CBD5E1';
+  ctx.font = '600 13px "Segoe UI", sans-serif';
+  ctx.fillText('WASD / Arrows: Drive  ·  Space: Drift  ·  Shift/Click: Overdrive  ·  C: Camera  ·  R: Restart  ·  Esc: Showroom', 356, 687);
 }
 
-function drawMiniCircuitOutline(ctx, pts, x, y, w, h) {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+function drawMiniCircuitShape(ctx, pts, x, y, w, h) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const p of pts) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.y > maxY) maxY = p.y;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
   }
-  const scale = Math.min((w - 16) / (maxX - minX), (h - 16) / (maxY - minY));
+  const scale = Math.min((w - 10) / (maxX - minX), (h - 10) / (maxZ - minZ));
   const ox = x + (w - (maxX - minX) * scale) * 0.5 - minX * scale;
-  const oy = y + (h - (maxY - minY) * scale) * 0.5 - minY * scale;
+  const oy = y + (h - (maxZ - minZ) * scale) * 0.5 - minZ * scale;
 
   ctx.save();
   ctx.beginPath();
   pts.forEach((p, i) => {
     const px = ox + p.x * scale;
-    const py = oy + p.y * scale;
+    const py = oy + p.z * scale;
     if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   });
   ctx.closePath();
   ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 5;
+  ctx.lineWidth = 3.2;
   ctx.lineJoin = 'round';
   ctx.stroke();
   ctx.restore();

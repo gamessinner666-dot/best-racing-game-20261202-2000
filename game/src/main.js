@@ -1,27 +1,55 @@
-// Entrypoint, input handling, fixed-step race simulation, deterministic shot mode, and render loop
+// Entrypoint: Three.js 3D WebGL renderer, fixed-step race simulation, dynamic chase-cam, and deterministic shot mode
 
+import * as THREE from '../vendor/three.module.min.js';
 import { TRACK_CIRCUITS, buildTrackSpline, sampleTrackAt } from './tracks.js';
 import { CAR_CLASSES } from './cars.js';
-import { stepCarPhysics, resolveTrackAndCarCollisions } from './physics.js';
-import { createAiDrivers, updateAiDriver } from './ai.js';
-import { createParticleSystem, emitDriftSmoke, emitFinishConfetti, emitScrapeSparks, emitSkidmark, updateParticles } from './particles.js';
-import { bakeTrackCanvas, renderWorldFrame } from './renderer.js';
-import { drawGarageOverlay, drawTelemetryHud } from './hud.js';
+import { buildSculptedCarMesh, syncCarMeshTransform } from './carModels.js';
+import { buildRaceScene, buildShowroomScene } from './world3d.js';
+import { createParticleSystem3D, emitDriftSmoke3D, emitFinishConfetti3D, emitScrapeSparks3D, emitSkidmark3D, updateParticles3D } from './particles3d.js';
+import { stepCarPhysics, resolveCarCollisions } from './physics.js';
+import { createAiField, updateAiDriver } from './ai.js';
+import { drawRaceHud, drawShowroomHud } from './hud.js';
 import { createAudioSynth, ensureAudioStarted, playScrapeSound, playStartBeep, updateEngineAudio } from './audio.js';
 
 const FIXED_DT = 1 / 60;
 
 export function initGame() {
-  const canvas = document.getElementById('race-canvas');
-  const ctx = canvas.getContext('2d');
+  const glCanvas = document.getElementById('webgl-canvas');
+  const hudCanvas = document.getElementById('hud-canvas');
+  const hudCtx = hudCanvas.getContext('2d');
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas: glCanvas,
+    antialias: true,
+    preserveDrawingBuffer: true,
+    powerPreference: 'high-performance',
+  });
+  renderer.setSize(1280, 720, false);
+  renderer.setPixelRatio(1);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+
+  const raceCam = new THREE.PerspectiveCamera(58, 1280 / 720, 0.4, 1400);
+  const showCam = new THREE.PerspectiveCamera(38, 1280 / 720, 0.2, 120);
+  showCam.position.set(0, 4.1, 14.8);
+  showCam.lookAt(0, -0.85, 0);
+
+  const showroom = buildShowroomScene(renderer);
   const audio = createAudioSynth();
 
   const state = {
     mode: 'garage',
+    camMode: 0, // 0: Chase, 1: Hood, 2: Broadcast
     selectedTrackIdx: 0,
     selectedCarIdx: 0,
+    renderer,
+    raceCam,
+    showCam,
+    showroom,
+    world: null,
     track: null,
-    trackCanvas: null,
     fx: null,
     cars: [],
     player: null,
@@ -29,81 +57,110 @@ export function initGame() {
     raceTime: 0,
     menuTime: 0,
     launch: { active: false, timer: 0, lightsLit: 0, go: false, goFade: 0 },
-    camera: { x: 0, y: 0, zoom: 1.08 },
+    camPos: new THREE.Vector3(),
+    camLook: new THREE.Vector3(),
     keys: new Set(),
     mouseBoost: false,
     confettiFired: false,
     audio,
   };
 
-  loadCircuitAndGrid(state, 0, 0);
-  bindControls(canvas, state);
+  loadRaceCircuit(state, 0, 0);
+  bindControls(hudCanvas, state);
 
   const params = new URLSearchParams(window.location.search);
   const shot = params.get('shot');
   if (shot) {
-    runShotMode(ctx, state, shot);
+    runShotMode(hudCtx, state, shot);
     window.__SHOT_READY = true;
     return;
   }
 
-  startRenderLoop(ctx, state);
+  startRenderLoop(hudCtx, state);
 }
 
-export function loadCircuitAndGrid(state, trackIdx, carIdx) {
+function disposeRaceWorld(world) {
+  if (!world) return;
+  world.scene.traverse((obj) => {
+    if (obj.geometry) obj.geometry.dispose();
+    if (obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m.map) m.map.dispose();
+        m.dispose();
+      }
+    }
+  });
+  if (world.envRT) world.envRT.dispose();
+  if (world.skyTexture) world.skyTexture.dispose();
+}
+
+export function loadRaceCircuit(state, trackIdx, carIdx) {
+  disposeRaceWorld(state.world);
   state.selectedTrackIdx = trackIdx;
   state.selectedCarIdx = carIdx;
   const circuit = TRACK_CIRCUITS[trackIdx];
   state.track = buildTrackSpline(circuit);
-  state.trackCanvas = bakeTrackCanvas(state.track);
-  state.fx = createParticleSystem(state.track.bounds);
-  state.cars = createAiDrivers(state.track, CAR_CLASSES[carIdx].id);
+  state.world = buildRaceScene(state.renderer, state.track);
+  state.fx = createParticleSystem3D(state.world.scene);
+  state.cars = createAiField(state.track, CAR_CLASSES[carIdx].id);
   state.player = state.cars.find((c) => c.isPlayer);
   state.standings = [...state.cars];
   state.raceTime = 0;
   state.confettiFired = false;
   state.launch = { active: true, timer: 0, lightsLit: 0, go: false, goFade: 0 };
-  state.camera.x = state.player.x;
-  state.camera.y = state.player.y;
-  state.camera.zoom = 1.12;
+
+  const isTwilight = circuit.theme === 'twilight';
+  for (const c of state.cars) {
+    c.mesh = buildSculptedCarMesh(c, state.world.envMap);
+    state.world.scene.add(c.mesh.root);
+    syncCarMeshTransform(c, isTwilight);
+  }
+  snapChaseCamera(state);
+}
+
+function snapChaseCamera(state) {
+  const p = state.player;
+  const fx = Math.cos(p.angle);
+  const fz = Math.sin(p.angle);
+  state.camPos.set(p.x - fx * 9.5, p.y + 3.8, p.z - fz * 9.5);
+  state.camLook.set(p.x + fx * 12, p.y + 1.2, p.z + fz * 12);
+  state.raceCam.position.copy(state.camPos);
+  state.raceCam.lookAt(state.camLook);
 }
 
 export function stepRaceFrame(state, dt) {
   if (state.mode === 'garage') {
-    const pt = sampleTrackAt(state.track, (state.menuTime * 110) % state.track.totalLength);
     state.menuTime += dt;
-    state.camera.x = pt.x;
-    state.camera.y = pt.y;
-    state.camera.zoom = 0.84;
+    updateEngineAudio(state.audio, state.player, false);
+    state.showroom.showroomCars.forEach((sc, idx) => {
+      sc.root.rotation.y = 0.42 + Math.sin(state.menuTime * 0.65 + idx * 0.8) * 0.16;
+    });
     return;
   }
 
   const playerInput = readPlayerInput(state);
+  const isTwilight = state.track.circuit.theme === 'twilight';
 
-  // 5-light F1 start countdown with rev-zone sweet spot
   if (state.launch.active) {
     state.launch.timer += dt;
     const prevLights = state.launch.lightsLit;
     if (!state.launch.go) {
       state.launch.lightsLit = Math.min(5, Math.floor(state.launch.timer / 0.55) + 1);
       if (state.launch.lightsLit > prevLights) playStartBeep(state.audio, false);
-
-      // Player can rev engine on the grid to hit the green launch zone
       const targetRpm = playerInput.throttle > 0 ? 0.78 : 0.25;
       state.player.rpm += (targetRpm - state.player.rpm) * Math.min(1, dt * 6);
-
+      syncGantryLights(state);
       if (state.launch.timer >= 3.1) {
         state.launch.go = true;
         playStartBeep(state.audio, true);
-        if (state.player.rpm >= 0.60 && state.player.rpm <= 0.88) {
-          state.player.boostTimer = 0.85;
-        }
+        if (state.player.rpm >= 0.60 && state.player.rpm <= 0.88) state.player.boostTimer = 0.9;
       }
-      updateParticles(state.fx, dt);
-      updateCamera(state, dt);
+      updateChaseCamera(state, dt);
       return;
     } else {
       state.launch.goFade += dt;
+      syncGantryLights(state);
       if (state.launch.goFade > 1.0) state.launch.active = false;
     }
   }
@@ -115,13 +172,16 @@ export function stepRaceFrame(state, dt) {
       : updateAiDriver(car, state.track, state.cars, state.player);
     stepCarPhysics(car, input, state.track, state.cars, state.fx, dt, state.raceTime);
   }
-  resolveTrackAndCarCollisions(state.cars, state.fx);
+  resolveCarCollisions(state.cars, state.fx);
   if (state.player.scraping) playScrapeSound(state.audio);
 
   if (state.player.finished && !state.confettiFired) {
     state.confettiFired = true;
-    emitFinishConfetti(state.fx, state.player.x, state.player.y, 90);
+    emitFinishConfetti3D(state.fx, state.player.x, state.player.y, state.player.z);
   }
+
+  for (const car of state.cars) syncCarMeshTransform(car, isTwilight);
+  updateParticles3D(state.fx, dt);
 
   state.standings = [...state.cars].sort((a, b) => {
     if (a.finished && b.finished) return a.finishTime - b.finishTime;
@@ -130,35 +190,70 @@ export function stepRaceFrame(state, dt) {
     return b.totalProgress - a.totalProgress;
   });
 
-  updateParticles(state.fx, dt);
-  updateCamera(state, dt);
+  updateChaseCamera(state, dt);
   updateEngineAudio(state.audio, state.player, state.mode === 'race' && !state.player.finished);
+}
+
+function syncGantryLights(state) {
+  const { gantryLights } = state.world;
+  for (let i = 0; i < gantryLights.length; i++) {
+    if (state.launch.go) {
+      gantryLights[i].emissive.setHex(0x22c55e);
+      gantryLights[i].emissiveIntensity = 2.8;
+    } else if (i < state.launch.lightsLit) {
+      gantryLights[i].emissive.setHex(0xff2424);
+      gantryLights[i].emissiveIntensity = 3.2;
+    } else {
+      gantryLights[i].emissiveIntensity = 0.0;
+    }
+  }
 }
 
 function readPlayerInput(state) {
   const k = state.keys;
-  const throttle = (k.has('KeyW') || k.has('ArrowUp')) ? 1 : 0;
-  const brake = (k.has('KeyS') || k.has('ArrowDown')) ? 1 : 0;
-  const left = (k.has('KeyA') || k.has('ArrowLeft')) ? 1 : 0;
-  const right = (k.has('KeyD') || k.has('ArrowRight')) ? 1 : 0;
   return {
-    throttle,
-    brake,
-    steer: right - left,
+    throttle: (k.has('KeyW') || k.has('ArrowUp')) ? 1 : 0,
+    brake: (k.has('KeyS') || k.has('ArrowDown')) ? 1 : 0,
+    steer: ((k.has('KeyD') || k.has('ArrowRight')) ? 1 : 0) - ((k.has('KeyA') || k.has('ArrowLeft')) ? 1 : 0),
     handbrake: k.has('Space'),
     boost: k.has('ShiftLeft') || k.has('ShiftRight') || state.mouseBoost,
   };
 }
 
-function updateCamera(state, dt) {
+function updateChaseCamera(state, dt) {
   const p = state.player;
-  const lead = Math.min(130, p.speed * 0.24);
-  const targetX = p.x + Math.cos(p.angle) * lead;
-  const targetY = p.y + Math.sin(p.angle) * lead;
-  const targetZoom = 1.15 - Math.min(0.20, (p.speed / p.spec.topSpeed) * 0.20);
-  state.camera.x += (targetX - state.camera.x) * Math.min(1, dt * 6.5);
-  state.camera.y += (targetY - state.camera.y) * Math.min(1, dt * 6.5);
-  state.camera.zoom += (targetZoom - state.camera.zoom) * Math.min(1, dt * 4.5);
+  const fx = Math.cos(p.angle);
+  const fz = Math.sin(p.angle);
+  const rx = -fz;
+  const rz = fx;
+  const spdFrac = Math.min(1, p.speed / p.spec.topSpeed);
+
+  let targetPos;
+  let targetLook;
+  if (state.camMode === 1) {
+    targetPos = new THREE.Vector3(p.x + fx * 0.6, p.y + 1.45, p.z + fz * 0.6);
+    targetLook = new THREE.Vector3(p.x + fx * 22, p.y + 1.1, p.z + fz * 22);
+  } else if (state.camMode === 2) {
+    targetPos = new THREE.Vector3(p.x - fx * 15, p.y + 11.5, p.z - fz * 15);
+    targetLook = new THREE.Vector3(p.x + fx * 10, p.y + 0.8, p.z + fz * 10);
+  } else {
+    const dist = 8.4 + spdFrac * 2.2;
+    const height = 3.25 + spdFrac * 0.45;
+    const driftSwing = p.lateralSpeed * 0.08;
+    targetPos = new THREE.Vector3(p.x - fx * dist + rx * driftSwing, p.y + height, p.z - fz * dist + rz * driftSwing);
+    targetLook = new THREE.Vector3(p.x + fx * 15, p.y + 1.1, p.z + fz * 15);
+  }
+
+  state.camPos.lerp(targetPos, Math.min(1, dt * 8));
+  state.camLook.lerp(targetLook, Math.min(1, dt * 10));
+  state.raceCam.fov = 56 + spdFrac * 14 + (p.boosting ? 5 : 0);
+  state.raceCam.updateProjectionMatrix();
+  state.raceCam.position.copy(state.camPos);
+  state.raceCam.lookAt(state.camLook);
+
+  // Move directional sun shadow frustum with player car
+  state.world.sun.position.set(p.x + 55, p.y + 85, p.z + 45);
+  state.world.sun.target.position.set(p.x, p.y, p.z);
 }
 
 export function bindControls(canvas, state) {
@@ -166,16 +261,16 @@ export function bindControls(canvas, state) {
     ensureAudioStarted(state.audio);
     state.keys.add(e.code);
     if (e.code === 'KeyM') state.audio.muted = !state.audio.muted;
+    if (e.code === 'KeyC') state.camMode = (state.camMode + 1) % 3;
     if (e.code === 'Escape') state.mode = state.mode === 'garage' ? 'race' : 'garage';
     if (e.code === 'KeyR' && state.mode === 'race') {
-      loadCircuitAndGrid(state, state.selectedTrackIdx, state.selectedCarIdx);
+      loadRaceCircuit(state, state.selectedTrackIdx, state.selectedCarIdx);
     }
     if (state.mode === 'garage' && (e.code === 'Enter' || e.code === 'Space')) {
-      loadCircuitAndGrid(state, state.selectedTrackIdx, state.selectedCarIdx);
+      loadRaceCircuit(state, state.selectedTrackIdx, state.selectedCarIdx);
       state.mode = 'race';
     }
   });
-
   window.addEventListener('keyup', (e) => state.keys.delete(e.code));
 
   canvas.addEventListener('mousedown', (e) => {
@@ -185,158 +280,39 @@ export function bindControls(canvas, state) {
     const my = ((e.clientY - rect.top) / rect.height) * 720;
 
     if (state.mode === 'garage') {
-      // Car card selection
       for (let i = 0; i < CAR_CLASSES.length; i++) {
-        const cx = 52 + i * 300;
-        if (mx >= cx && mx <= cx + 278 && my >= 136 && my <= 364) {
+        const cx = 44 + i * 302;
+        if (mx >= cx && mx <= cx + 286 && my >= 434 && my <= 558) {
           state.selectedCarIdx = i;
           return;
         }
       }
-      // Track card selection (4 circuits)
       for (let i = 0; i < TRACK_CIRCUITS.length; i++) {
-        const tx = 52 + i * 300;
-        if (mx >= tx && mx <= tx + 278 && my >= 394 && my <= 590) {
-          loadCircuitAndGrid(state, i, state.selectedCarIdx);
+        const tx = 44 + i * 302;
+        if (mx >= tx && mx <= tx + 286 && my >= 574 && my <= 648) {
+          state.selectedTrackIdx = i;
           return;
         }
       }
-      // Start Race button
-      if (mx >= 52 && mx <= 364 && my >= 618 && my <= 674) {
-        loadCircuitAndGrid(state, state.selectedTrackIdx, state.selectedCarIdx);
+      if (mx >= 44 && mx <= 334 && my >= 660 && my <= 704) {
+        loadRaceCircuit(state, state.selectedTrackIdx, state.selectedCarIdx);
         state.mode = 'race';
       }
     } else {
       state.mouseBoost = true;
     }
   });
-
-  window.addEventListener('mouseup', () => {
-    state.mouseBoost = false;
-  });
+  window.addEventListener('mouseup', () => { state.mouseBoost = false; });
 }
 
-export function runShotMode(ctx, state, shot) {
-  if (shot === 'garage') {
-    loadCircuitAndGrid(state, 0, 0);
-    state.mode = 'garage';
-    state.raceTime = 6.2;
-    stepRaceFrame(state, FIXED_DT);
-  } else if (shot === 'start') {
-    // Kuroshio Ring twilight starting grid under 4/5 glowing red F1 lights
-    loadCircuitAndGrid(state, 2, 0);
-    state.mode = 'race';
-    state.launch = { active: true, timer: 2.15, lightsLit: 4, go: false, goFade: 0 };
-    state.player.rpm = 0.74;
-    // Slight exhaust puffs behind grid cars
-    for (const c of state.cars) {
-      const rx = c.x - Math.cos(c.angle) * (c.spec.length * 0.56);
-      const ry = c.y - Math.sin(c.angle) * (c.spec.length * 0.56);
-      emitDriftSmoke(state.fx, rx, ry, -Math.cos(c.angle) * 28, -Math.sin(c.angle) * 28, false);
-    }
-    const startPt = state.track.samples[0];
-    state.camera.x = startPt.x - startPt.ux * 92;
-    state.camera.y = startPt.y - startPt.uy * 92;
-    state.camera.zoom = 1.02;
-  } else if (shot === 'cover') {
-    // Riviera Marina Lap 2/3 hairpin battle: trail-braking drift + smoke + skidmarks + barrier sparks + azure bay
-    loadCircuitAndGrid(state, 0, 0);
-    state.mode = 'race';
-    state.launch.active = false;
-    state.raceTime = 38.42;
-
-    const apex = state.track.apexZones[0];
-    const baseS = apex ? apex.s - 25 : 1380;
-    placeCarOnTrack(state.track, state.player, baseS, -24, 0.34, 338, 2);
-    state.player.braking = true;
-    state.player.drifting = true;
-    state.player.steerAngle = -0.34;
-    state.player.gear = 3;
-    state.player.rpm = 0.82;
-    state.player.draftCharge = 0.78;
-
-    // Rival Formula just ahead exiting apex
-    placeCarOnTrack(state.track, state.cars[0], baseS + 108, -14, 0.14, 355, 2);
-    // Rival Race Truck scraping outer barrier in a shower of sparks!
-    placeCarOnTrack(state.track, state.cars[2], baseS - 44, 62, -0.18, 304, 2);
-    state.cars[2].scraping = true;
-    // Rival Rally Hatch close behind diving inside
-    placeCarOnTrack(state.track, state.cars[1], baseS - 118, -32, 0.12, 344, 2);
-    placeCarOnTrack(state.track, state.cars[4], baseS - 210, 18, 0.05, 330, 2);
-    placeCarOnTrack(state.track, state.cars[5], baseS - 290, -18, 0.04, 322, 2);
-
-    // Paint authentic curved skidmarks & billowing sunlit drift smoke along player entry arc
-    for (let k = 0; k < 28; k++) {
-      const pt = sampleTrackAt(state.track, baseS - 155 + k * 6);
-      const lat = -4 + (-24 - (-4)) * (k / 28);
-      const wx = pt.x + pt.nx * lat;
-      const wy = pt.y + pt.ny * lat;
-      emitSkidmark(state.fx, wx + pt.nx * 9, wy + pt.ny * 9, pt.ux, pt.uy, 0.54, false);
-      emitSkidmark(state.fx, wx - pt.nx * 9, wy - pt.ny * 9, pt.ux, pt.uy, 0.54, false);
-      if (k > 8) {
-        emitDriftSmoke(state.fx, wx - pt.ux * 16, wy - pt.uy * 16, -pt.ux * 26, -pt.uy * 26, false);
-        emitDriftSmoke(state.fx, wx - pt.ux * 22 + pt.nx * 8, wy - pt.uy * 22 + pt.ny * 8, -pt.ux * 18, -pt.uy * 18, false);
-      }
-    }
-    // Bright barrier scrape sparks off the Race Truck (unmistakable at thumbnail scale)
-    for (let k = 0; k < 7; k++) {
-      emitScrapeSparks(state.fx, state.cars[2].x + 14, state.cars[2].y + 10, -state.cars[2].vx * 0.55, -state.cars[2].vy * 0.55, 10);
-    }
-    for (let f = 0; f < 3; f++) updateParticles(state.fx, FIXED_DT);
-
-    state.standings = [state.cars[0], state.player, state.cars[2], state.cars[1], state.cars[4], state.cars[5]];
-    state.camera.x = state.player.x + 85;
-    state.camera.y = state.player.y - 25;
-    state.camera.zoom = 1.06;
-  } else if (shot === 'finish') {
-    // Valdoro Pass Lap 3/3 photo-finish 3-wide sprint across checkered gantry with confetti
-    loadCircuitAndGrid(state, 1, 0);
-    state.mode = 'race';
-    state.launch.active = false;
-    state.raceTime = 54.18;
-
-    const L = state.track.totalLength;
-    placeCarOnTrack(state.track, state.player, 28, -18, 0, 462, 3);
-    state.player.totalProgress = 3 * L + 28;
-    state.player.finished = true;
-    state.player.finishTime = 54.18;
-    state.player.boosting = true;
-    state.player.gear = 6;
-    state.player.rpm = 0.94;
-    state.player.draftCharge = 0.88;
-
-    placeCarOnTrack(state.track, state.cars[0], L - 34, 26, 0, 454, 3);
-    state.cars[0].totalProgress = 3 * L - 34;
-    placeCarOnTrack(state.track, state.cars[1], L - 76, -42, 0.04, 446, 3);
-    state.cars[1].totalProgress = 3 * L - 76;
-    placeCarOnTrack(state.track, state.cars[2], L - 134, 16, 0, 430, 3);
-    state.cars[2].totalProgress = 3 * L - 134;
-    placeCarOnTrack(state.track, state.cars[4], L - 210, -20, 0, 422, 3);
-    state.cars[4].totalProgress = 3 * L - 210;
-    placeCarOnTrack(state.track, state.cars[5], L - 290, 24, 0, 415, 3);
-    state.cars[5].totalProgress = 3 * L - 290;
-
-    emitFinishConfetti(state.fx, state.player.x + 18, state.player.y - 24, 72);
-    for (let f = 0; f < 14; f++) updateParticles(state.fx, FIXED_DT);
-
-    state.standings = [state.player, state.cars[0], state.cars[1], state.cars[2], state.cars[4], state.cars[5]];
-    state.camera.x = state.player.x - 42;
-    state.camera.y = state.player.y;
-    state.camera.zoom = 1.04;
-  }
-
-  renderWorldFrame(ctx, state);
-  if (state.mode === 'garage') drawGarageOverlay(ctx, state);
-  else drawTelemetryHud(ctx, state);
-}
-
-function placeCarOnTrack(track, car, s, lat, yawSlip, speed, lap) {
+function placeCar3D(track, car, s, lat, yawSlip, speed, lap) {
   const pt = sampleTrackAt(track, s);
   car.x = pt.x + pt.nx * lat;
-  car.y = pt.y + pt.ny * lat;
+  car.y = pt.y + lat * Math.sin(pt.bank);
+  car.z = pt.z + pt.nz * lat;
   car.angle = pt.angle + yawSlip;
   car.vx = Math.cos(pt.angle) * speed;
-  car.vy = Math.sin(pt.angle) * speed;
+  car.vz = Math.sin(pt.angle) * speed;
   car.speed = speed;
   car.forwardSpeed = speed;
   car.s = pt.s;
@@ -344,7 +320,151 @@ function placeCarOnTrack(track, car, s, lat, yawSlip, speed, lap) {
   car.totalProgress = (lap - 1) * track.totalLength + pt.s;
 }
 
-export function startRenderLoop(ctx, state) {
+export function runShotMode(hudCtx, state, shot) {
+  if (shot === 'garage') {
+    state.mode = 'garage';
+    state.selectedCarIdx = 0;
+    state.selectedTrackIdx = 0;
+    state.renderer.render(state.showroom.scene, state.showCam);
+    drawShowroomHud(hudCtx, state);
+    return;
+  }
+
+  if (shot === 'start') {
+    // Kuroshio Ring twilight 3D starting grid under 4/5 glowing red F1 gantry lights
+    loadRaceCircuit(state, 2, 0);
+    state.mode = 'race';
+    state.launch = { active: true, timer: 2.15, lightsLit: 4, go: false, goFade: 0 };
+    state.player.rpm = 0.75;
+    syncGantryLights(state);
+    const p = state.player;
+    const fx = Math.cos(p.angle);
+    const fz = Math.sin(p.angle);
+    state.raceCam.fov = 56;
+    state.raceCam.updateProjectionMatrix();
+    state.raceCam.position.set(p.x - fx * 12.5 - fz * 3.0, p.y + 4.4, p.z - fz * 12.5 + fx * 3.0);
+    state.raceCam.lookAt(p.x + fx * 18, p.y + 3.2, p.z + fz * 18);
+  } else if (shot === 'cover') {
+    // Riviera Marina 3D chase-cam hairpin drift: Veloce GT3 hero, glowing brake discs, smoke, sparks, Aurelia F1 & Solara LMH
+    loadRaceCircuit(state, 0, 0);
+    state.mode = 'race';
+    state.launch.active = false;
+    state.raceTime = 38.42;
+
+    const apex = state.track.apexZones[0];
+    const baseS = apex ? apex.s - 10 : 285;
+    placeCar3D(state.track, state.player, baseS, -2.6, 0.26, 56, 2);
+    state.player.braking = true;
+    state.player.drifting = true;
+    state.player.steerAngle = -0.34;
+    state.player.pitch = 0.04;
+    state.player.roll = 0.06;
+    state.player.gear = 4;
+    state.player.rpm = 0.84;
+    state.player.draftCharge = 0.80;
+
+    // Rival Aurelia F1 just ahead hugging the red/white inner apex kerb
+    placeCar3D(state.track, state.cars[0], baseS + 15, -3.8, 0.08, 60, 2);
+    state.cars[0].aiState = 'APEX';
+    // Rival Solara LMH scraping outer barrier in a shower of bright 3D orange sparks!
+    placeCar3D(state.track, state.cars[1], baseS + 5.5, 6.4, -0.14, 52, 2);
+    state.cars[1].aiState = 'DEFENDING';
+    state.cars[1].braking = true;
+    // Rival Strada WRC right behind diving inside
+    placeCar3D(state.track, state.cars[2], baseS - 14, 1.8, 0.14, 57, 2);
+    state.cars[2].aiState = 'DRAFTING';
+    placeCar3D(state.track, state.cars[4], baseS + 28, -1.2, 0.04, 61, 2);
+    placeCar3D(state.track, state.cars[5], baseS - 26, -2.8, 0.05, 55, 2);
+    placeCar3D(state.track, state.cars[6], baseS - 38, 2.5, 0.02, 54, 2);
+    placeCar3D(state.track, state.cars[7], baseS - 50, -1.5, 0.02, 53, 2);
+
+    // Paint authentic 3D skidmarks & rich billowing sunlit drift smoke behind player GT3
+    for (let k = 0; k < 26; k++) {
+      const pt = sampleTrackAt(state.track, baseS - 25 + k * 1.0);
+      const lat = -0.4 + (-2.6 - (-0.4)) * (k / 26);
+      const wx = pt.x + pt.nx * lat;
+      const wz = pt.z + pt.nz * lat;
+      emitSkidmark3D(state.fx, wx + pt.nx * 0.85, pt.y, wz + pt.nz * 0.85, pt.angle);
+      emitSkidmark3D(state.fx, wx - pt.nx * 0.85, pt.y, wz - pt.nz * 0.85, pt.angle);
+      if (k > 8) {
+        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 + pt.nx * 0.8, pt.y, wz - pt.uz * 2.0 + pt.nz * 0.8, -pt.ux * 6, -pt.uz * 6, false);
+        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 - pt.nx * 0.8, pt.y, wz - pt.uz * 2.0 - pt.nz * 0.8, -pt.ux * 6, -pt.uz * 6, false);
+      }
+    }
+    // Bright 3D orange scrape sparks showering off rival Solara LMH
+    for (let k = 0; k < 7; k++) {
+      emitScrapeSparks3D(state.fx, state.cars[1].x + 1.0, state.cars[1].y + 0.2, state.cars[1].z, -state.cars[1].vx, -state.cars[1].vz, 12);
+    }
+    for (let f = 0; f < 5; f++) updateParticles3D(state.fx, FIXED_DT);
+
+    for (const c of state.cars) syncCarMeshTransform(c, false);
+    state.standings = [...state.cars].sort((a, b) => b.totalProgress - a.totalProgress);
+
+    // Hero low 3/4 chase camera framing Veloce GT3 large in foreground + pack + Marina Hairpin + Azure Bay
+    const p = state.player;
+    const fx = Math.cos(p.angle - 0.16);
+    const fz = Math.sin(p.angle - 0.16);
+    const rx = -fz;
+    const rz = fx;
+    state.raceCam.fov = 60;
+    state.raceCam.updateProjectionMatrix();
+    state.raceCam.position.set(p.x - fx * 8.6 - rx * 2.4, p.y + 3.95, p.z - fz * 8.6 - rz * 2.4);
+    state.raceCam.lookAt(p.x + fx * 15, p.y + 1.10, p.z + fz * 15);
+    state.world.sun.position.set(p.x + 55, p.y + 85, p.z + 45);
+    state.world.sun.target.position.set(p.x, p.y, p.z);
+  } else if (shot === 'finish') {
+    // Valdoro Pass golden-hour front-3/4 photo-finish crossing under checkered gantry with 3D confetti
+    loadRaceCircuit(state, 1, 0);
+    state.mode = 'race';
+    state.launch.active = false;
+    state.raceTime = 54.18;
+    const L = state.track.totalLength;
+
+    placeCar3D(state.track, state.player, 6.5, -2.2, 0.03, 72, 3);
+    state.player.totalProgress = 3 * L + 6.5;
+    state.player.finished = true;
+    state.player.finishTime = 54.18;
+    state.player.boosting = true;
+    state.player.gear = 6;
+    state.player.rpm = 0.94;
+    state.player.draftCharge = 0.88;
+
+    placeCar3D(state.track, state.cars[0], L - 2.0, 2.8, 0, 71, 3);
+    state.cars[0].totalProgress = 3 * L - 2.0;
+    placeCar3D(state.track, state.cars[1], L - 8.5, -5.0, 0.02, 70, 3);
+    state.cars[1].totalProgress = 3 * L - 8.5;
+    placeCar3D(state.track, state.cars[2], L - 15.5, 1.5, 0, 68, 3);
+    state.cars[2].totalProgress = 3 * L - 15.5;
+    placeCar3D(state.track, state.cars[4], L - 24, -2.5, 0, 66, 3);
+    placeCar3D(state.track, state.cars[5], L - 32, 3.0, 0, 65, 3);
+    placeCar3D(state.track, state.cars[6], L - 40, -1.0, 0, 64, 3);
+    placeCar3D(state.track, state.cars[7], L - 48, 2.0, 0, 63, 3);
+
+    emitFinishConfetti3D(state.fx, state.player.x - 2, state.player.y, state.player.z);
+    for (let f = 0; f < 14; f++) updateParticles3D(state.fx, FIXED_DT);
+    for (const c of state.cars) syncCarMeshTransform(c, false);
+
+    state.standings = [state.player, state.cars[0], state.cars[1], state.cars[2], state.cars[4], state.cars[5], state.cars[6], state.cars[7]];
+
+    // Dramatic front-3/4 finish camera looking back at the 3-wide sprint bursting under the checkered gantry!
+    const p = state.player;
+    const fx = Math.cos(p.angle);
+    const fz = Math.sin(p.angle);
+    const rx = -fz;
+    const rz = fx;
+    state.raceCam.fov = 56;
+    state.raceCam.updateProjectionMatrix();
+    state.raceCam.position.set(p.x + fx * 12.5 + rx * 5.8, p.y + 3.6, p.z + fz * 12.5 + rz * 5.8);
+    state.raceCam.lookAt(p.x - fx * 6, p.y + 1.8, p.z - fz * 6);
+    state.world.sun.position.set(p.x + 55, p.y + 85, p.z + 45);
+    state.world.sun.target.position.set(p.x, p.y, p.z);
+  }
+
+  state.renderer.render(state.world.scene, state.raceCam);
+  drawRaceHud(hudCtx, state, state.raceCam);
+}
+
+export function startRenderLoop(hudCtx, state) {
   let last = performance.now();
   let acc = 0;
   function frame(now) {
@@ -355,9 +475,13 @@ export function startRenderLoop(ctx, state) {
       stepRaceFrame(state, FIXED_DT);
       acc -= FIXED_DT;
     }
-    renderWorldFrame(ctx, state);
-    if (state.mode === 'garage') drawGarageOverlay(ctx, state);
-    else drawTelemetryHud(ctx, state);
+    if (state.mode === 'garage') {
+      state.renderer.render(state.showroom.scene, state.showCam);
+      drawShowroomHud(hudCtx, state);
+    } else {
+      state.renderer.render(state.world.scene, state.raceCam);
+      drawRaceHud(hudCtx, state, state.raceCam);
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
