@@ -352,64 +352,64 @@ export function runShotMode(hudCtx, state, shot) {
     state.raceTime = 38.42;
 
     const apex = state.track.apexZones[0];
-    const baseS = apex ? apex.s - 10 : 285;
-    placeCar3D(state.track, state.player, baseS, -2.6, 0.26, 56, 2);
+    // Position player right over the green painted BRAKE zone entering Marina Hairpin with vivid drift smoke & KERS flames!
+    const baseS = apex ? apex.s - 22 : 275;
+    placeCar3D(state.track, state.player, baseS, -2.2, 0.28, 60, 2);
     state.player.braking = true;
     state.player.drifting = true;
-    state.player.steerAngle = -0.34;
-    state.player.pitch = 0.04;
-    state.player.roll = 0.06;
+    state.player.boosting = true;
+    state.player.steerAngle = -0.36;
+    state.player.pitch = 0.045;
+    state.player.roll = 0.075;
     state.player.gear = 4;
-    state.player.rpm = 0.84;
-    state.player.draftCharge = 0.80;
+    state.player.rpm = 0.86;
+    state.player.draftCharge = 0.84;
 
     // Rival Aurelia F1 just ahead hugging the red/white inner apex kerb
-    placeCar3D(state.track, state.cars[0], baseS + 15, -3.8, 0.08, 60, 2);
-    state.cars[0].aiState = 'APEX';
-    // Rival Solara LMH scraping outer barrier in a shower of bright 3D orange sparks!
-    placeCar3D(state.track, state.cars[1], baseS + 5.5, 6.4, -0.14, 52, 2);
-    state.cars[1].aiState = 'DEFENDING';
+    placeCar3D(state.track, state.cars[0], baseS + 14, -3.5, 0.08, 60, 2);
+    // Rival Solara LMH scraping outer barrier in a shower of crisp yellow-white sparks
+    placeCar3D(state.track, state.cars[1], baseS + 6.5, 6.2, -0.14, 52, 2);
     state.cars[1].braking = true;
-    // Rival Strada WRC right behind diving inside
-    placeCar3D(state.track, state.cars[2], baseS - 14, 1.8, 0.14, 57, 2);
-    state.cars[2].aiState = 'DRAFTING';
-    placeCar3D(state.track, state.cars[4], baseS + 28, -1.2, 0.04, 61, 2);
-    placeCar3D(state.track, state.cars[5], baseS - 26, -2.8, 0.05, 55, 2);
-    placeCar3D(state.track, state.cars[6], baseS - 38, 2.5, 0.02, 54, 2);
-    placeCar3D(state.track, state.cars[7], baseS - 50, -1.5, 0.02, 53, 2);
+    // Rival Strada WRC right behind in our rear-view mirror!
+    placeCar3D(state.track, state.cars[2], baseS - 11, 2.2, 0.14, 57, 2);
+    placeCar3D(state.track, state.cars[4], baseS + 26, -1.2, 0.04, 61, 2);
+    placeCar3D(state.track, state.cars[5], baseS - 22, -2.5, 0.05, 55, 2);
+    placeCar3D(state.track, state.cars[6], baseS - 34, 2.5, 0.02, 54, 2);
+    placeCar3D(state.track, state.cars[7], baseS - 46, -1.5, 0.02, 53, 2);
 
     // Paint authentic 3D skidmarks & rich billowing sunlit drift smoke behind player GT3
     for (let k = 0; k < 26; k++) {
-      const pt = sampleTrackAt(state.track, baseS - 25 + k * 1.0);
-      const lat = -0.4 + (-2.6 - (-0.4)) * (k / 26);
+      const pt = sampleTrackAt(state.track, baseS - 24 + k * 1.0);
+      const lat = -0.4 + (-2.2 - (-0.4)) * (k / 26);
       const wx = pt.x + pt.nx * lat;
       const wz = pt.z + pt.nz * lat;
       emitSkidmark3D(state.fx, wx + pt.nx * 0.85, pt.y, wz + pt.nz * 0.85, pt.angle);
       emitSkidmark3D(state.fx, wx - pt.nx * 0.85, pt.y, wz - pt.nz * 0.85, pt.angle);
-      if (k > 8) {
-        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 + pt.nx * 0.8, pt.y, wz - pt.uz * 2.0 + pt.nz * 0.8, -pt.ux * 6, -pt.uz * 6, false);
-        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 - pt.nx * 0.8, pt.y, wz - pt.uz * 2.0 - pt.nz * 0.8, -pt.ux * 6, -pt.uz * 6, false);
+      if (k > 6) {
+        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 + pt.nx * 0.9, pt.y, wz - pt.uz * 2.0 + pt.nz * 0.9, -pt.ux * 6, -pt.uz * 6, false);
+        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.0 - pt.nx * 0.9, pt.y, wz - pt.uz * 2.0 - pt.nz * 0.9, -pt.ux * 6, -pt.uz * 6, false);
+        emitDriftSmoke3D(state.fx, wx - pt.ux * 2.8, pt.y + 0.3, wz - pt.uz * 2.8, -pt.ux * 5, -pt.uz * 5, false);
       }
     }
-    // Bright 3D orange scrape sparks showering off rival Solara LMH
-    for (let k = 0; k < 7; k++) {
-      emitScrapeSparks3D(state.fx, state.cars[1].x + 1.0, state.cars[1].y + 0.2, state.cars[1].z, -state.cars[1].vx, -state.cars[1].vz, 12);
+    // Crisp bright spark streaks off rival Solara LMH
+    for (let k = 0; k < 6; k++) {
+      emitScrapeSparks3D(state.fx, state.cars[1].x + 0.9, state.cars[1].y + 0.25, state.cars[1].z, -state.cars[1].vx, -state.cars[1].vz, 9);
     }
-    for (let f = 0; f < 5; f++) updateParticles3D(state.fx, FIXED_DT);
+    for (let f = 0; f < 4; f++) updateParticles3D(state.fx, FIXED_DT);
 
     for (const c of state.cars) syncCarMeshTransform(c, false);
     state.standings = [...state.cars].sort((a, b) => b.totalProgress - a.totalProgress);
 
-    // Hero low 3/4 chase camera framing Veloce GT3 large in foreground + pack + Marina Hairpin + Azure Bay
+    // Lower, closer, aggressive chase camera planting pure-red Veloce GT3 large in foreground!
     const p = state.player;
-    const fx = Math.cos(p.angle - 0.16);
-    const fz = Math.sin(p.angle - 0.16);
+    const fx = Math.cos(p.angle - 0.14);
+    const fz = Math.sin(p.angle - 0.14);
     const rx = -fz;
     const rz = fx;
-    state.raceCam.fov = 60;
+    state.raceCam.fov = 62;
     state.raceCam.updateProjectionMatrix();
-    state.raceCam.position.set(p.x - fx * 8.6 - rx * 2.4, p.y + 3.95, p.z - fz * 8.6 - rz * 2.4);
-    state.raceCam.lookAt(p.x + fx * 15, p.y + 1.10, p.z + fz * 15);
+    state.raceCam.position.set(p.x - fx * 6.9 - rx * 1.7, p.y + 2.75, p.z - fz * 6.9 - rz * 1.7);
+    state.raceCam.lookAt(p.x + fx * 16, p.y + 1.05, p.z + fz * 16);
     state.world.sun.position.set(p.x + 55, p.y + 85, p.z + 45);
     state.world.sun.target.position.set(p.x, p.y, p.z);
   } else if (shot === 'finish') {

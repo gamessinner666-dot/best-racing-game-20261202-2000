@@ -167,21 +167,49 @@ function createWheelAssembly(radius, width, rimMat, tireMat, discMat) {
   return { group, disc };
 }
 
+function createContactShadowTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 18, 64, 64, 62);
+  g.addColorStop(0.0, 'rgba(6, 10, 16, 0.88)');
+  g.addColorStop(0.65, 'rgba(6, 10, 16, 0.56)');
+  g.addColorStop(1.0, 'rgba(6, 10, 16, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+let cachedShadowTex = null;
+
 export function buildSculptedCarMesh(car, envMap) {
   const root = new THREE.Group();
   const bodyRig = new THREE.Group();
   root.add(bodyRig);
 
+  // Pitch-black grounded underbody contact shadow (eliminates floating look on track & showroom!)
+  if (!cachedShadowTex) cachedShadowTex = createContactShadowTexture();
+  const shadowGeo = new THREE.PlaneGeometry(car.spec.width * 1.48, car.spec.length * 1.24);
+  shadowGeo.rotateX(-Math.PI * 0.5);
+  const shadowPlane = new THREE.Mesh(
+    shadowGeo,
+    new THREE.MeshBasicMaterial({ map: cachedShadowTex, transparent: true, depthWrite: false }),
+  );
+  shadowPlane.position.y = 0.04;
+  root.add(shadowPlane);
+
   const liveryTex = createLiveryTexture(car.primary, car.secondary, car.accent, car.number, car.carId);
 
+  // Pure saturated motorsport clearcoat (low metalness avoids muddy green/pink ground reflection wash!)
   const paintMat = new THREE.MeshPhysicalMaterial({
     map: liveryTex,
-    metalness: 0.68,
-    roughness: 0.18,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
+    metalness: 0.18,
+    roughness: 0.34,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.10,
     envMap,
-    envMapIntensity: 1.45,
+    envMapIntensity: 0.85,
   });
 
   const carbonMat = new THREE.MeshStandardMaterial({
@@ -430,32 +458,37 @@ export function buildSculptedCarMesh(car, envMap) {
     }
   }
 
-  // Shared realistic details: rear carbon diffuser, crimson LED taillight bar, headlights, twin exhausts + flames
+  // Shared realistic details: recessed carbon diffuser, twin emissive crimson LED taillight clusters, dual exhausts + KERS flames
   const rearZ = -car.spec.length * 0.48;
   const frontZ = car.spec.length * 0.46;
 
-  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.16, 0.24), carbonMat);
+  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.22, 0.26), carbonMat);
   diffuser.position.set(0, 0.24, rearZ);
   bodyRig.add(diffuser);
 
-  const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.08, 0.08), brakeMat);
-  tailBar.position.set(0, 0.62, rearZ - 0.02);
-  bodyRig.add(tailBar);
+  const tailTrim = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.14, 0.06), carbonMat);
+  tailTrim.position.set(0, 0.58, rearZ - 0.01);
+  bodyRig.add(tailTrim);
 
   for (const s of [-1, 1]) {
+    // Crisp twin emissive crimson taillight lenses (never a flat orange bar!)
+    const tailLens = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.09, 0.08), brakeMat);
+    tailLens.position.set(s * 0.46, 0.58, rearZ - 0.04);
+    bodyRig.add(tailLens);
+
     if (car.carId !== 'formula') {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.10), headMat);
       hl.position.set(s * 0.64, 0.52, frontZ);
       bodyRig.add(hl);
     }
-    const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 10), rimMat);
+    const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.22, 10), rimMat);
     exh.rotation.x = Math.PI * 0.5;
-    exh.position.set(s * 0.34, 0.28, rearZ - 0.08);
+    exh.position.set(s * 0.34, 0.26, rearZ - 0.09);
     bodyRig.add(exh);
 
-    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.55, 8), flameMat);
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.85, 8), flameMat);
     flame.rotation.x = -Math.PI * 0.5;
-    flame.position.set(s * 0.34, 0.28, rearZ - 0.38);
+    flame.position.set(s * 0.34, 0.26, rearZ - 0.52);
     bodyRig.add(flame);
   }
 

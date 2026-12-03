@@ -88,7 +88,7 @@ export const TRACK_CIRCUITS = [
     laps: 3,
     roadWidth: 22,
     theme: 'twilight',
-    sky: { zenith: '#0B162C', horizon: '#2C4268', ground: '#1A2736', sun: '#7BA8E0', fog: '#1A2942' },
+    sky: { zenith: '#12183A', horizon: '#7A3B69', ground: '#1E2434', sun: '#FF9E6D', fog: '#2B2548' },
     palette: {
       grass: 0x1f2e3f,
       sand: 0x3f4e60,

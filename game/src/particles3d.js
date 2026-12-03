@@ -32,18 +32,19 @@ export function createParticleSystem3D(scene) {
     smokePool.push({ mesh: spr, mat, active: false, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.7, baseScale: 1 });
   }
 
-  const sparkGeo = new THREE.BoxGeometry(0.11, 0.11, 0.95);
+  // Crisp elongated bright spark streaks (no chunky orange blocks!)
+  const sparkGeo = new THREE.BoxGeometry(0.045, 0.045, 1.15);
   for (let i = 0; i < 110; i++) {
-    const mat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xfff0a0 : 0xff7818, transparent: true, opacity: 0 });
+    const mat = new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xfff8c8 : 0xffaa2b, transparent: true, opacity: 0 });
     const m = new THREE.Mesh(sparkGeo, mat);
     m.visible = false;
     scene.add(m);
-    sparkPool.push({ mesh: m, mat, active: false, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.35 });
+    sparkPool.push({ mesh: m, mat, active: false, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.32 });
   }
 
-  const skidGeo = new THREE.PlaneGeometry(0.38, 1.35);
+  const skidGeo = new THREE.PlaneGeometry(0.46, 1.55);
   skidGeo.rotateX(-Math.PI * 0.5);
-  const skidMat = new THREE.MeshBasicMaterial({ color: 0x11151b, transparent: true, opacity: 0.55, depthWrite: false });
+  const skidMat = new THREE.MeshBasicMaterial({ color: 0x0c0f14, transparent: true, opacity: 0.72, depthWrite: false });
   for (let i = 0; i < 220; i++) {
     const m = new THREE.Mesh(skidGeo, skidMat);
     m.visible = false;

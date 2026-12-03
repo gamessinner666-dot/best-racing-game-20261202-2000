@@ -32,9 +32,27 @@ export function buildProceduralEnvMap(renderer, skySpec) {
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.SRGBColorSpace;
 
+  // Neutral dark charcoal lower hemisphere for envMap so car paint never picks up green ground wash
+  const envC = document.createElement('canvas');
+  envC.width = 256;
+  envC.height = 128;
+  const ectx = envC.getContext('2d');
+  const eg = ectx.createLinearGradient(0, 0, 0, 128);
+  eg.addColorStop(0.00, skySpec.zenith);
+  eg.addColorStop(0.47, skySpec.horizon);
+  eg.addColorStop(0.50, '#FFFFFF');
+  eg.addColorStop(0.53, '#222831');
+  eg.addColorStop(1.00, '#10141A');
+  ectx.fillStyle = eg;
+  ectx.fillRect(0, 0, 256, 128);
+  const envTex = new THREE.CanvasTexture(envC);
+  envTex.mapping = THREE.EquirectangularReflectionMapping;
+  envTex.colorSpace = THREE.SRGBColorSpace;
+
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const envRT = pmrem.fromEquirectangular(tex);
+  const envRT = pmrem.fromEquirectangular(envTex);
   pmrem.dispose();
+  envTex.dispose();
   return { envMap: envRT.texture, envRT, skyTexture: tex };
 }
 
@@ -283,7 +301,7 @@ export function buildRaceScene(renderer, track) {
     scene.add(new THREE.Mesh(g, wallMat));
   }
 
-  // Checkered start/finish line + elevated 3D Start/Finish Gantry with 5 physical F1 start light pods
+  // Checkered start/finish line + painted white staggered grid boxes
   const startPt = track.samples[0];
   const checkLine = new THREE.Mesh(
     new THREE.PlaneGeometry(track.roadWidth * 0.96, 3.6),
@@ -293,6 +311,35 @@ export function buildRaceScene(renderer, track) {
   checkLine.rotation.z = startPt.angle + Math.PI * 0.5;
   checkLine.position.set(startPt.x, startPt.y + 0.05, startPt.z);
   scene.add(checkLine);
+
+  const gridBoxMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.78, depthWrite: false });
+  for (let slot = 0; slot < 8; slot++) {
+    const gs = (track.totalLength - 8 - slot * 8.5 + track.totalLength) % track.totalLength;
+    const gp = sampleTrackAt(track, gs);
+    const side = slot % 2 === 0 ? -1 : 1;
+    const lat = side * (track.roadWidth * 0.22);
+    const bar = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.35), gridBoxMat);
+    bar.rotation.x = -Math.PI * 0.5;
+    bar.rotation.z = gp.angle + Math.PI * 0.5;
+    bar.position.set(gp.x + gp.nx * lat + gp.ux * 2.5, gp.y + 0.05, gp.z + gp.nz * lat + gp.uz * 2.5);
+    scene.add(bar);
+  }
+
+  // Painted emerald-green BRAKE chevron zones directly on tarmac before major hairpins (self-teaching Early-Brake KERS!)
+  const brakeZoneMat = new THREE.MeshBasicMaterial({
+    map: createBrakeZoneTexture(),
+    transparent: true,
+    depthWrite: false,
+  });
+  for (const ap of track.apexZones) {
+    const bs = (ap.s - 20 + track.totalLength) % track.totalLength;
+    const bp = sampleTrackAt(track, bs);
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(track.roadWidth * 0.84, 18), brakeZoneMat);
+    zone.rotation.x = -Math.PI * 0.5;
+    zone.rotation.z = bp.angle + Math.PI * 0.5;
+    zone.position.set(bp.x, bp.y + 0.045, bp.z);
+    scene.add(zone);
+  }
 
   const gantryGroup = new THREE.Group();
   gantryGroup.position.set(startPt.x, startPt.y, startPt.z);
@@ -374,23 +421,71 @@ export function buildRaceScene(renderer, track) {
   return { scene, envMap, envRT, skyTexture, sun, gantryLights };
 }
 
-function createGrandstandTexture() {
+function createBrakeZoneTexture() {
   const c = document.createElement('canvas');
   c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = 'rgba(22, 185, 110, 0.34)';
+  ctx.fillRect(10, 0, 236, 256);
+  ctx.fillStyle = 'rgba(180, 255, 220, 0.85)';
+  // Crisp forward chevrons + BRAKE callout painted directly onto tarmac
+  for (let y = 34; y <= 190; y += 72) {
+    ctx.beginPath();
+    ctx.moveTo(40, y + 26);
+    ctx.lineTo(128, y);
+    ctx.lineTo(216, y + 26);
+    ctx.lineTo(216, y + 40);
+    ctx.lineTo(128, y + 14);
+    ctx.lineTo(40, y + 40);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 42px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('BRAKE', 128, 134);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createPitSignTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 96;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#141D2B';
+  ctx.fillRect(0, 0, 512, 96);
+  ctx.fillStyle = '#E0322B';
+  ctx.fillRect(0, 0, 512, 10);
+  ctx.fillRect(0, 86, 512, 10);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '900 44px "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SOLARIS GRAND PRIX · PIT LANE', 256, 48);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createGrandstandTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
   c.height = 128;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#3B4554';
-  ctx.fillRect(0, 0, 256, 128);
-  const cols = ['#E53935', '#1E88E5', '#FFD633', '#FFFFFF', '#2EC4B6', '#FB8C00', '#F472B6'];
-  for (let row = 0; row < 6; row++) {
-    const ry = 14 + row * 19;
-    ctx.fillStyle = row % 2 === 0 ? '#515E70' : '#404C5C';
-    ctx.fillRect(0, ry - 6, 256, 12);
-    for (let x = 8; x < 252; x += 10) {
+  ctx.fillStyle = '#333C4A';
+  ctx.fillRect(0, 0, 512, 128);
+  const cols = ['#E53935', '#1E88E5', '#FFD633', '#F8FAFC', '#2EC4B6', '#FB8C00', '#E2E8F0'];
+  for (let row = 0; row < 8; row++) {
+    const ry = 8 + row * 15;
+    ctx.fillStyle = row % 2 === 0 ? '#4B5563' : '#374151';
+    ctx.fillRect(0, ry - 4, 512, 11);
+    for (let x = 6; x < 508; x += 8) {
+      if ((x * 5 + row * 11) % 7 === 0) continue;
       ctx.fillStyle = cols[(x * 7 + row * 13) % cols.length];
-      ctx.beginPath();
-      ctx.arc(x, ry, 3.6, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.fillRect(x, ry - 2, 4, 6);
     }
   }
   const tex = new THREE.CanvasTexture(c);
@@ -453,13 +548,19 @@ function addGrandstandAndPits(scene, pt, hw, roofHex, singleStand = false) {
     const tRoof = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.85, 37.5), new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.62 }));
     tRoof.position.y = 5.5;
     pitGroup.add(tRoof);
-    // Dark garage bay doors along pit building
+    // Dark garage bay doors + illuminated SOLARIS PIT LANE sign along pit building
     const bayMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
     for (const bz of [-12, -4, 4, 12]) {
       const bay = new THREE.Mesh(new THREE.BoxGeometry(0.3, 3.0, 5.2), bayMat);
       bay.position.set(-4.75, 1.5, bz);
       pitGroup.add(bay);
     }
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.25, 1.6, 26),
+      new THREE.MeshBasicMaterial({ map: createPitSignTexture() }),
+    );
+    signBoard.position.set(-4.82, 4.4, 0);
+    pitGroup.add(signBoard);
     scene.add(pitGroup);
   }
 }
@@ -501,28 +602,56 @@ function addHorizonVista(scene, circuit, pal) {
     }
   }
 
-  // Sunlit Riviera coastal villas & sailboat headland framing the Marina Hairpin horizon
+  // Sunlit Riviera coastal headland, Mediterranean villas, lighthouse & cypress grove framing Marina Hairpin
   if (circuit.id === 'riviera') {
-    const villaCols = [0xf7e3c8, 0xf2c9a1, 0xfaf4e8, 0xe8b498];
+    const villaCols = [0xf8e5cc, 0xf2caa2, 0xfaf5ea, 0xe8b69a];
     const roofMat = new THREE.MeshStandardMaterial({ color: 0xc85a38, roughness: 0.65 });
     const headlandMat = new THREE.MeshStandardMaterial({ color: 0x4b7d42, roughness: 0.9 });
-    // Green coastal headland rising beyond the northern bay
-    const head = new THREE.Mesh(new THREE.ConeGeometry(95, 42, 7), headlandMat);
-    head.position.set(165, 16, -295);
-    head.scale.set(2.2, 1.0, 1.1);
-    scene.add(head);
+    const cypressMat = new THREE.MeshStandardMaterial({ color: 0x2a5c2c, roughness: 0.8 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xfafbfd, roughness: 0.45 });
+    const redMat = new THREE.MeshStandardMaterial({ color: 0xdc3226, roughness: 0.45 });
 
-    for (let i = 0; i < 18; i++) {
-      const vx = 40 + (i % 6) * 44;
-      const vz = -225 - Math.floor(i / 6) * 28;
+    // Layered coastal hills framing the entire east/northeast hairpin vista
+    const hills = [
+      { x: 315, z: -165, r: 72, h: 38 },
+      { x: 260, z: -265, r: 95, h: 48 },
+      { x: 140, z: -295, r: 85, h: 44 },
+      { x: 350, z: -45, r: 65, h: 32 },
+    ];
+    for (const hl of hills) {
+      const m = new THREE.Mesh(new THREE.ConeGeometry(hl.r, hl.h, 7), headlandMat);
+      m.position.set(hl.x, hl.h * 0.42, hl.z);
+      scene.add(m);
+    }
+
+    // Iconic red-and-white Riviera coastal lighthouse overlooking Turn 1/2
+    const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.6, 22, 10), whiteMat);
+    lhBase.position.set(298, 11, -98);
+    scene.add(lhBase);
+    const lhBand = new THREE.Mesh(new THREE.CylinderGeometry(2.85, 3.15, 5.5, 10), redMat);
+    lhBand.position.set(298, 15, -98);
+    scene.add(lhBand);
+    const lhCap = new THREE.Mesh(new THREE.ConeGeometry(3.2, 4.5, 10), redMat);
+    lhCap.position.set(298, 24, -98);
+    scene.add(lhCap);
+
+    // Dense hillside Mediterranean villas + cypress trees right behind the outer hairpin wall
+    for (let i = 0; i < 20; i++) {
+      const a = -0.35 + (i / 19) * 1.45;
+      const rad = 285 + (i % 3) * 24;
+      const vx = Math.cos(a) * rad + 20;
+      const vz = -Math.sin(a) * rad + 10;
       const h = 9 + (i % 3) * 4;
-      const v = new THREE.Mesh(new THREE.BoxGeometry(15, h, 12), new THREE.MeshStandardMaterial({ color: villaCols[i % 4], roughness: 0.7 }));
-      v.position.set(vx, h * 0.5 + Math.floor(i / 6) * 4, vz);
+      const v = new THREE.Mesh(new THREE.BoxGeometry(13, h, 10), new THREE.MeshStandardMaterial({ color: villaCols[i % 4], roughness: 0.7 }));
+      v.position.set(vx, h * 0.5 + (i % 3) * 3, vz);
       scene.add(v);
-      const r = new THREE.Mesh(new THREE.ConeGeometry(10.5, 4.2, 4), roofMat);
+      const r = new THREE.Mesh(new THREE.ConeGeometry(9.2, 3.8, 4), roofMat);
       r.rotation.y = Math.PI * 0.25;
-      r.position.set(vx, h + 2.1 + Math.floor(i / 6) * 4, vz);
+      r.position.set(vx, h + 1.9 + (i % 3) * 3, vz);
       scene.add(r);
+      const cy = new THREE.Mesh(new THREE.ConeGeometry(2.2, 12, 7), cypressMat);
+      cy.position.set(vx - 10, 6 + (i % 3) * 2, vz + 6);
+      scene.add(cy);
     }
   }
 }
@@ -648,21 +777,52 @@ export function buildShowroomScene(renderer) {
   scene.environment = envMap;
   scene.background = new THREE.Color(0x101824);
 
-  // Dark reflective studio plinth
+  // Dark reflective pit-bay studio floor with crisp painted garage bay lines (zero floating void!)
+  const bayCanvas = document.createElement('canvas');
+  bayCanvas.width = 512;
+  bayCanvas.height = 512;
+  const bctx = bayCanvas.getContext('2d');
+  bctx.fillStyle = '#182230';
+  bctx.fillRect(0, 0, 512, 512);
+  bctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  bctx.lineWidth = 3;
+  for (let i = 0; i <= 512; i += 64) {
+    bctx.beginPath(); bctx.moveTo(i, 0); bctx.lineTo(i, 512); bctx.stroke();
+    bctx.beginPath(); bctx.moveTo(0, i); bctx.lineTo(512, i); bctx.stroke();
+  }
+  bctx.fillStyle = 'rgba(224, 50, 43, 0.55)';
+  bctx.fillRect(0, 232, 512, 10);
+  bctx.fillStyle = 'rgba(255, 214, 51, 0.45)';
+  bctx.fillRect(0, 246, 512, 5);
+  const bayTex = new THREE.CanvasTexture(bayCanvas);
+  bayTex.wrapS = THREE.RepeatWrapping;
+  bayTex.wrapT = THREE.RepeatWrapping;
+  bayTex.repeat.set(4, 4);
+  bayTex.colorSpace = THREE.SRGBColorSpace;
+
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(80, 80),
     new THREE.MeshPhysicalMaterial({
-      color: 0x16202e,
-      metalness: 0.45,
-      roughness: 0.18,
-      clearcoat: 0.85,
+      map: bayTex,
+      metalness: 0.25,
+      roughness: 0.28,
+      clearcoat: 0.65,
       envMap,
-      envMapIntensity: 0.9,
+      envMapIntensity: 0.7,
     }),
   );
   floor.rotation.x = -Math.PI * 0.5;
   floor.receiveShadow = true;
   scene.add(floor);
+
+  // Subtle golden plinth ring beneath selected hero car
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(2.1, 2.35, 32),
+    new THREE.MeshBasicMaterial({ color: 0xffd633, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }),
+  );
+  ring.rotation.x = -Math.PI * 0.5;
+  ring.position.set(-5.4, 0.03, 0);
+  scene.add(ring);
 
   // Studio rim & key lighting
   scene.add(new THREE.HemisphereLight(0xdceeff, 0x141d2b, 0.9));

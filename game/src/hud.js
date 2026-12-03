@@ -19,9 +19,10 @@ export function drawRaceHud(ctx, state, camera) {
   const { player, standings, track, raceTime, launch } = state;
   if (!player) return;
 
-  // 1. Subtle 3D-projected floating rival telemetry tags (only for close rivals in view)
+  // 1. Clean Top-Center Broadcast Corner & Early-Brake Callout (replaces cluttered floating road tags!)
+  const cornerName = getActiveCornerName(track, player.s);
   if (!launch.active && !player.finished) {
-    drawProjectedRivalTags(ctx, state, camera);
+    drawCornerAndMirrorHeader(ctx, state, cornerName);
   }
 
   // 2. Radial corner speed lines above 74% top speed (stays strictly at outer frame edges)
@@ -43,9 +44,8 @@ export function drawRaceHud(ctx, state, camera) {
   const rankIdx = standings.findIndex((c) => c.id === player.id);
   const pos = rankIdx >= 0 ? rankIdx + 1 : 1;
   const kmh = Math.round(player.speed * 3.45);
-  const cornerName = getActiveCornerName(track, player.s);
 
-  // Top-Left: Lap, timer, circuit & active corner callout
+  // Top-Left: Lap, timer, circuit name
   drawPill(ctx, 20, 18, 252, cornerName ? 76 : 58);
   ctx.fillStyle = '#9FB3C8';
   ctx.font = '700 11px "Segoe UI", sans-serif';
@@ -109,33 +109,65 @@ export function drawRaceHud(ctx, state, camera) {
   }
 }
 
-function drawProjectedRivalTags(ctx, state, camera) {
+function drawCornerAndMirrorHeader(ctx, state, cornerName) {
   const { player, cars } = state;
-  const drawn = [];
+  // Compact Rear-View Radar/Mirror strip + Early-Brake KERS badge at top-center (off the road!)
+  const mx = 465;
+  const my = 16;
+  const mw = 350;
+  const mh = 54;
+  drawPill(ctx, mx, my, mw, mh);
+
+  // Rear-view mirror horizon & approaching chasing cars
+  ctx.save();
+  ctx.fillStyle = '#192638';
+  ctx.fillRect(mx + 12, my + 8, 122, 38);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mx + 12, my + 8, 122, 38);
+  ctx.fillStyle = '#2B3440';
+  ctx.fillRect(mx + 13, my + 24, 120, 21);
+
+  const fx = Math.cos(player.angle);
+  const fz = Math.sin(player.angle);
+  const rx = -fz;
+  const rz = fx;
   for (const c of cars) {
     if (c.isPlayer) continue;
-    const dist = Math.hypot(c.x - player.x, c.z - player.z);
-    if (dist > 26 || dist < 3) continue;
-    projVec.set(c.x, c.y + 2.35, c.z);
-    projVec.project(camera);
-    if (projVec.z > 1) continue;
-    const sx = (projVec.x * 0.5 + 0.5) * 1280;
-    const sy = (-projVec.y * 0.5 + 0.5) * 720;
-    if (sx < 80 || sx > 1200 || sy < 70 || sy > 580) continue;
-    if (drawn.some((d) => Math.abs(d.sx - sx) < 92 && Math.abs(d.sy - sy) < 28)) continue;
-    drawn.push({ sx, sy });
-
-    ctx.save();
-    ctx.fillStyle = 'rgba(12, 20, 32, 0.72)';
-    ctx.beginPath();
-    ctx.roundRect(sx - 44, sy - 13, 88, 22, 6);
-    ctx.fill();
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 10px Consolas, monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`${c.tag} · ${c.aiState}`, sx, sy + 1);
-    ctx.restore();
+    const dx = c.x - player.x;
+    const dz = c.z - player.z;
+    const behind = -(dx * fx + dz * fz);
+    if (behind > 2 && behind < 42) {
+      const lat = dx * rx + dz * rz;
+      const px = mx + 73 - Math.max(-46, Math.min(46, lat * 4.2));
+      const sz = Math.max(4, 12 - behind * 0.22);
+      ctx.fillStyle = c.primary;
+      ctx.fillRect(px - sz, my + 32 - sz * 0.5, sz * 2, sz * 0.9);
+    }
   }
+  ctx.fillStyle = '#9FB3C8';
+  ctx.font = '700 8px Consolas, monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('MIRROR', mx + 16, my + 17);
+
+  // Corner braking callout + Early-Brake KERS status
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 13px "Segoe UI", sans-serif';
+  ctx.fillText(cornerName || 'CLEAN SECTOR · FULL THROTTLE', mx + 146, my + 24);
+  if (player.braking) {
+    ctx.fillStyle = '#22C55E';
+    ctx.font = '900 12px Consolas, monospace';
+    ctx.fillText('EARLY BRAKE · +APEX KERS', mx + 146, my + 42);
+  } else if (player.apexBoostTimer > 0) {
+    ctx.fillStyle = '#38BDF8';
+    ctx.font = '900 12px Consolas, monospace';
+    ctx.fillText('APEX EXIT SURGE ACTIVE', mx + 146, my + 42);
+  } else {
+    ctx.fillStyle = '#FFD633';
+    ctx.font = '700 11px Consolas, monospace';
+    ctx.fillText('BRAKE AT GREEN ZONE → KERS', mx + 146, my + 42);
+  }
+  ctx.restore();
 }
 
 function drawPill(ctx, x, y, w, h) {
@@ -270,31 +302,53 @@ function drawFinishRibbon(ctx, standings, player, circuitName) {
   const rankIdx = standings.findIndex((c) => c.id === player.id);
   const ord = ['1ST', '2ND', '3RD', '4TH', '5TH', '6TH', '7TH', '8TH'][rankIdx] ?? `${rankIdx + 1}TH`;
   const pts = [10, 8, 6, 5, 4, 3, 2, 1][rankIdx] ?? 1;
-  const rx = 290;
-  const ry = 18;
-  const rw = 770;
-  const rh = 64;
+
+  // Broadcast side-anchored Victory & Photo-Finish Classification Card (leaves center checkered finish 100% open!)
+  const rx = 20;
+  const ry = 104;
+  const rw = 316;
+  const rh = 248;
   drawPill(ctx, rx, ry, rw, rh);
 
+  // Gold / checkered header bar
+  ctx.fillStyle = 'rgba(255, 214, 51, 0.16)';
+  ctx.fillRect(rx + 2, ry + 2, rw - 4, 58);
   for (let r = 0; r < 4; r++) {
     for (let c = 0; c < 2; c++) {
       ctx.fillStyle = (r + c) % 2 === 0 ? '#FFFFFF' : '#161C24';
-      ctx.fillRect(rx + 12 + c * 10, ry + 12 + r * 10, 10, 10);
+      ctx.fillRect(rx + 14 + c * 9, ry + 12 + r * 9, 9, 9);
     }
   }
   ctx.fillStyle = '#FFD633';
-  ctx.font = '900 24px "Segoe UI", sans-serif';
+  ctx.font = '900 22px "Segoe UI", sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`SOLARIS CUP · ${ord} (+${pts} PTS)`, rx + 46, ry + 34);
+  ctx.fillText(`${ord} PLACE VICTORY`, rx + 42, ry + 32);
+  ctx.fillStyle = '#E2EBF5';
+  ctx.font = '700 11px Consolas, monospace';
+  ctx.fillText(`PHOTO FINISH  ·  +${pts} CUP PTS`, rx + 42, ry + 50);
 
+  // Top 5 finishers with exact time gaps
   const leader = standings[0];
-  const p2 = standings[1];
-  const p3 = standings[2];
-  const g2 = (leader && p2) ? `+${Math.max(0.06, Math.abs(leader.totalProgress - p2.totalProgress) / 62).toFixed(2)}s` : '';
-  const g3 = (leader && p3) ? `+${Math.max(0.14, Math.abs(leader.totalProgress - p3.totalProgress) / 62).toFixed(2)}s` : '';
-  ctx.fillStyle = '#DCE6F2';
-  ctx.font = '600 13px Consolas, monospace';
-  ctx.fillText(`${circuitName}  |  ${formatRaceClock(player.finishTime)}  |  P2 ${p2?.name ?? ''} ${g2}  |  P3 ${p3?.name ?? ''} ${g3}  |  [R] RESTART`, rx + 46, ry + 54);
+  for (let i = 0; i < Math.min(5, standings.length); i++) {
+    const c = standings[i];
+    const y = ry + 84 + i * 25;
+    if (c.isPlayer) {
+      ctx.fillStyle = 'rgba(255, 214, 51, 0.16)';
+      ctx.fillRect(rx + 12, y - 15, rw - 24, 21);
+    }
+    ctx.fillStyle = c.isPlayer ? '#FFD633' : '#FFFFFF';
+    ctx.font = c.isPlayer ? '800 13px Consolas, monospace' : '600 13px Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(`${i + 1}. ${c.name}`, rx + 18, y);
+    ctx.textAlign = 'right';
+    const gap = (leader && i > 0) ? `+${Math.max(0.06, Math.abs(leader.totalProgress - c.totalProgress) / 62).toFixed(2)}s` : formatRaceClock(player.finishTime);
+    ctx.fillText(gap, rx + rw - 18, y);
+  }
+
+  ctx.fillStyle = '#9FB3C8';
+  ctx.font = '700 11px "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`${circuitName.toUpperCase()}  ·  [R] RESTART  ·  [ESC] SHOWROOM`, rx + 16, ry + rh - 14);
 }
 
 export function drawShowroomHud(ctx, state) {
